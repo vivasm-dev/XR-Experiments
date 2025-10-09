@@ -113,6 +113,35 @@
             transform: none;
         }
 
+        .debug-toggle {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            margin-bottom: 20px;
+            padding: 15px;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 10px;
+            cursor: pointer;
+            user-select: none;
+            transition: background 0.3s ease;
+        }
+
+        .debug-toggle:hover {
+            background: rgba(255, 255, 255, 0.15);
+        }
+
+        .debug-toggle input[type="checkbox"] {
+            width: 20px;
+            height: 20px;
+            cursor: pointer;
+        }
+
+        .debug-toggle label {
+            cursor: pointer;
+            font-size: 1rem;
+        }
+
         .status {
             text-align: center;
             padding: 15px;
@@ -237,7 +266,7 @@
 </head>
 <body>
     <div class="container">
-        <h1>🚀 Experiencia AR con WebXR 2</h1>
+        <h1>🚀 Experiencia AR con WebXR v.03</h1>
         <p class="subtitle">Explora la realidad aumentada directamente desde tu navegador</p>
 
         <div class="features">
@@ -260,6 +289,11 @@
 
         <div class="status" id="status">
             Verificando compatibilidad WebXR...
+        </div>
+
+        <div class="debug-toggle" onclick="toggleDebugMode()">
+            <input type="checkbox" id="debug-checkbox">
+            <label for="debug-checkbox">🐛 Modo Debug (mostrar logs durante AR)</label>
         </div>
 
         <button class="ar-button" id="ar-button" disabled>
@@ -294,11 +328,19 @@
         let hitTestSourceRequested = false;
         let reticle = null;
         let cubes = [];
+        let debugMode = false;
 
         // Sistema de debug
         const debugPanel = document.getElementById('debug-panel');
         const debugLogs = [];
         const MAX_LOGS = 20;
+
+        function toggleDebugMode() {
+            const checkbox = document.getElementById('debug-checkbox');
+            debugMode = !debugMode;
+            checkbox.checked = debugMode;
+            log(`Modo debug ${debugMode ? 'activado' : 'desactivado'}`, 'info');
+        }
 
         function log(message, type = 'info') {
             const timestamp = new Date().toLocaleTimeString();
@@ -361,18 +403,45 @@
             try {
                 log('Iniciando sesión AR...', 'info');
                 
-                xrSession = await navigator.xr.requestSession('immersive-ar', {
-                    requiredFeatures: ['hit-test'],
-                    optionalFeatures: ['dom-overlay'],
-                    domOverlay: { root: document.body }
-                });
+                // Intentar con diferentes configuraciones
+                try {
+                    xrSession = await navigator.xr.requestSession('immersive-ar', {
+                        requiredFeatures: ['hit-test'],
+                        optionalFeatures: ['dom-overlay'],
+                        domOverlay: { root: document.body }
+                    });
+                } catch (e1) {
+                    log('Intento 1 falló (con dom-overlay): ' + e1.message, 'error');
+                    try {
+                        xrSession = await navigator.xr.requestSession('immersive-ar', {
+                            requiredFeatures: ['hit-test']
+                        });
+                    } catch (e2) {
+                        log('Intento 2 falló (solo hit-test): ' + e2.message, 'error');
+                        try {
+                            xrSession = await navigator.xr.requestSession('immersive-ar', {
+                                optionalFeatures: ['hit-test']
+                            });
+                        } catch (e3) {
+                            log('Intento 3 falló (hit-test opcional): ' + e3.message, 'error');
+                            xrSession = await navigator.xr.requestSession('immersive-ar');
+                        }
+                    }
+                }
 
                 log('Sesión AR creada', 'success');
 
                 canvas.style.display = 'block';
                 overlay.style.display = 'block';
                 exitBtn.style.display = 'block';
-                debugPanel.style.display = 'block';
+                
+                // Solo mostrar debug si está activado
+                if (debugMode) {
+                    debugPanel.style.display = 'block';
+                }
+                
+                // Ocultar el contenido de la página
+                document.querySelector('.container').style.display = 'none';
 
                 exitBtn.onclick = () => {
                     if (xrSession) {
@@ -507,6 +576,7 @@
             const cube = {
                 position: [reticle.position.x, reticle.position.y, reticle.position.z],
                 rotation: 0,
+                rotationSpeed: Math.random() * 0.02 + 0.01,
                 color: [Math.random(), Math.random(), Math.random()]
             };
             
@@ -610,10 +680,12 @@
                 mat4_identity(mvMatrix);
                 mat4_translate(mvMatrix, cube.position[0], cube.position[1], cube.position[2]);
                 
-                cube.rotation += 0.02;
+                // Rotar cada cubo de forma independiente
+                cube.rotation += cube.rotationSpeed;
                 mat4_rotateY(mvMatrix, cube.rotation);
                 mat4_rotateX(mvMatrix, cube.rotation * 0.5);
                 
+                // Aplicar transformación de la cámara
                 mat4_multiply(mvMatrix, view.transform.inverse.matrix, mvMatrix);
                 
                 gl.uniformMatrix4fv(window.mvMatrixUniform, false, mvMatrix);
