@@ -153,13 +153,68 @@
             top: 20px;
             left: 50%;
             transform: translateX(-50%);
-            background: rgba(0, 0, 0, 0.7);
+            background: rgba(0, 0, 0, 0.8);
             color: white;
             padding: 15px 25px;
             border-radius: 10px;
             z-index: 1000;
             display: none;
             backdrop-filter: blur(10px);
+            max-width: 90%;
+            text-align: center;
+        }
+
+        .debug-panel {
+            position: fixed;
+            bottom: 20px;
+            left: 20px;
+            background: rgba(0, 0, 0, 0.85);
+            color: #0f0;
+            padding: 15px;
+            border-radius: 10px;
+            font-family: 'Courier New', monospace;
+            font-size: 12px;
+            max-width: 90%;
+            max-height: 200px;
+            overflow-y: auto;
+            display: none;
+            z-index: 1001;
+            line-height: 1.4;
+        }
+
+        .debug-panel .log-entry {
+            margin-bottom: 5px;
+            border-bottom: 1px solid rgba(0, 255, 0, 0.2);
+            padding-bottom: 5px;
+        }
+
+        .debug-panel .log-error {
+            color: #f00;
+        }
+
+        .debug-panel .log-success {
+            color: #0f0;
+        }
+
+        .debug-panel .log-info {
+            color: #0ff;
+        }
+
+        .exit-ar-btn {
+            position: fixed;
+            top: 80px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(255, 50, 50, 0.9);
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            border-radius: 25px;
+            font-size: 16px;
+            font-weight: bold;
+            cursor: pointer;
+            z-index: 1002;
+            display: none;
         }
 
         @media (max-width: 768px) {
@@ -169,6 +224,13 @@
             
             .container {
                 padding: 25px;
+            }
+
+            .debug-panel {
+                font-size: 10px;
+                left: 10px;
+                bottom: 10px;
+                max-width: 95%;
             }
         }
     </style>
@@ -218,14 +280,45 @@
 
     <canvas id="ar-scene"></canvas>
     <div class="ar-overlay" id="ar-overlay">
-        Toca la pantalla para colocar un cubo
+        Buscando superficies... Mueve el dispositivo lentamente
     </div>
+    <button class="exit-ar-btn" id="exit-ar-btn">Salir de AR</button>
+    <div class="debug-panel" id="debug-panel"></div>
 
     <script type="module">
         let xrSession = null;
         let xrRefSpace = null;
         let gl = null;
         let canvas = null;
+        let hitTestSource = null;
+        let hitTestSourceRequested = false;
+        let reticle = null;
+        let cubes = [];
+
+        // Sistema de debug
+        const debugPanel = document.getElementById('debug-panel');
+        const debugLogs = [];
+        const MAX_LOGS = 20;
+
+        function log(message, type = 'info') {
+            const timestamp = new Date().toLocaleTimeString();
+            const entry = `[${timestamp}] ${message}`;
+            debugLogs.push({ entry, type });
+            
+            if (debugLogs.length > MAX_LOGS) {
+                debugLogs.shift();
+            }
+            
+            updateDebugPanel();
+            console.log(entry);
+        }
+
+        function updateDebugPanel() {
+            debugPanel.innerHTML = debugLogs.map(log => 
+                `<div class="log-entry log-${log.type}">${log.entry}</div>`
+            ).join('');
+            debugPanel.scrollTop = debugPanel.scrollHeight;
+        }
 
         // Verificar compatibilidad WebXR
         async function checkARSupport() {
@@ -235,6 +328,7 @@
             if (!navigator.xr) {
                 statusEl.innerHTML = '❌ WebXR no está disponible en este navegador';
                 statusEl.style.background = 'rgba(255, 100, 100, 0.3)';
+                log('WebXR no disponible', 'error');
                 return;
             }
 
@@ -245,13 +339,16 @@
                     statusEl.style.background = 'rgba(100, 255, 100, 0.3)';
                     arButton.disabled = false;
                     arButton.onclick = startAR;
+                    log('WebXR AR soportado', 'success');
                 } else {
                     statusEl.innerHTML = '⚠️ WebXR disponible pero AR no soportada en este dispositivo';
                     statusEl.style.background = 'rgba(255, 200, 100, 0.3)';
+                    log('AR no soportada', 'error');
                 }
             } catch (e) {
                 statusEl.innerHTML = '❌ Error al verificar soporte: ' + e.message;
                 statusEl.style.background = 'rgba(255, 100, 100, 0.3)';
+                log('Error verificando soporte: ' + e.message, 'error');
             }
         }
 
@@ -259,96 +356,348 @@
         async function startAR() {
             canvas = document.getElementById('ar-scene');
             const overlay = document.getElementById('ar-overlay');
+            const exitBtn = document.getElementById('exit-ar-btn');
 
             try {
+                log('Iniciando sesión AR...', 'info');
+                
                 xrSession = await navigator.xr.requestSession('immersive-ar', {
-                    requiredFeatures: ['hit-test', 'local'],
+                    requiredFeatures: ['hit-test'],
+                    optionalFeatures: ['dom-overlay'],
+                    domOverlay: { root: document.body }
                 });
+
+                log('Sesión AR creada', 'success');
 
                 canvas.style.display = 'block';
                 overlay.style.display = 'block';
+                exitBtn.style.display = 'block';
+                debugPanel.style.display = 'block';
+
+                exitBtn.onclick = () => {
+                    if (xrSession) {
+                        xrSession.end();
+                    }
+                };
 
                 // Configurar WebGL
-                gl = canvas.getContext('webgl', { xrCompatible: true });
+                gl = canvas.getContext('webgl', { 
+                    xrCompatible: true,
+                    alpha: true
+                });
                 
                 await gl.makeXRCompatible();
+                log('WebGL configurado', 'success');
 
-                xrSession.updateRenderState({
-                    baseLayer: new XRWebGLLayer(xrSession, gl)
-                });
+                const layer = new XRWebGLLayer(xrSession, gl);
+                xrSession.updateRenderState({ baseLayer: layer });
 
                 xrRefSpace = await xrSession.requestReferenceSpace('local');
+                log('Espacio de referencia obtenido', 'success');
 
                 // Configurar eventos
                 xrSession.addEventListener('end', onSessionEnd);
-                canvas.addEventListener('click', onCanvasClick);
+                xrSession.addEventListener('select', onSelect);
+                
+                log('Eventos configurados', 'success');
+
+                // Inicializar WebGL
+                setupWebGL();
 
                 // Iniciar loop de renderizado
                 xrSession.requestAnimationFrame(onXRFrame);
 
             } catch (e) {
+                log('Error al iniciar AR: ' + e.message, 'error');
                 alert('Error al iniciar AR: ' + e.message);
             }
         }
 
-        // Objetos en la escena
-        const cubes = [];
-
-        function onCanvasClick(e) {
-            if (!xrSession) return;
-
-            // Crear un nuevo cubo en una posición aleatoria cercana
-            const x = (Math.random() - 0.5) * 2;
-            const y = Math.random() * 0.5 + 0.5;
-            const z = -(Math.random() * 0.5 + 1);
+        function setupWebGL() {
+            gl.enable(gl.DEPTH_TEST);
+            gl.enable(gl.CULL_FACE);
             
-            cubes.push({
-                x: x,
-                y: y,
-                z: z,
-                rotation: 0,
-                color: [Math.random(), Math.random(), Math.random(), 1]
-            });
+            // Crear shader simple
+            const vertexShaderSource = `
+                attribute vec3 position;
+                uniform mat4 modelViewMatrix;
+                uniform mat4 projectionMatrix;
+                varying vec3 vColor;
+                
+                void main() {
+                    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+                    vColor = position * 0.5 + 0.5;
+                }
+            `;
+
+            const fragmentShaderSource = `
+                precision mediump float;
+                varying vec3 vColor;
+                uniform vec3 color;
+                
+                void main() {
+                    gl_FragColor = vec4(color, 1.0);
+                }
+            `;
+
+            const vertexShader = gl.createShader(gl.VERTEX_SHADER);
+            gl.shaderSource(vertexShader, vertexShaderSource);
+            gl.compileShader(vertexShader);
+
+            const fragmentShader = gl.createShader(gl.FRAGMENT_SHADER);
+            gl.shaderSource(fragmentShader, fragmentShaderSource);
+            gl.compileShader(fragmentShader);
+
+            const program = gl.createProgram();
+            gl.attachShader(program, vertexShader);
+            gl.attachShader(program, fragmentShader);
+            gl.linkProgram(program);
+
+            // Guardar programa
+            window.shaderProgram = program;
+            window.positionAttrib = gl.getAttribLocation(program, 'position');
+            window.mvMatrixUniform = gl.getUniformLocation(program, 'modelViewMatrix');
+            window.pMatrixUniform = gl.getUniformLocation(program, 'projectionMatrix');
+            window.colorUniform = gl.getUniformLocation(program, 'color');
+
+            // Crear geometría de cubo
+            createCubeGeometry();
+            
+            log('Shaders y geometría configurados', 'success');
         }
 
-        function onXRFrame(time, frame) {
+        function createCubeGeometry() {
+            const vertices = new Float32Array([
+                // Front
+                -0.1, -0.1,  0.1,  0.1, -0.1,  0.1,  0.1,  0.1,  0.1, -0.1,  0.1,  0.1,
+                // Back
+                -0.1, -0.1, -0.1, -0.1,  0.1, -0.1,  0.1,  0.1, -0.1,  0.1, -0.1, -0.1,
+                // Top
+                -0.1,  0.1, -0.1, -0.1,  0.1,  0.1,  0.1,  0.1,  0.1,  0.1,  0.1, -0.1,
+                // Bottom
+                -0.1, -0.1, -0.1,  0.1, -0.1, -0.1,  0.1, -0.1,  0.1, -0.1, -0.1,  0.1,
+                // Right
+                 0.1, -0.1, -0.1,  0.1,  0.1, -0.1,  0.1,  0.1,  0.1,  0.1, -0.1,  0.1,
+                // Left
+                -0.1, -0.1, -0.1, -0.1, -0.1,  0.1, -0.1,  0.1,  0.1, -0.1,  0.1, -0.1
+            ]);
+
+            const indices = new Uint16Array([
+                0,1,2, 0,2,3,    4,5,6, 4,6,7,    8,9,10, 8,10,11,
+                12,13,14, 12,14,15,    16,17,18, 16,18,19,    20,21,22, 20,22,23
+            ]);
+
+            window.cubeVertexBuffer = gl.createBuffer();
+            gl.bindBuffer(gl.ARRAY_BUFFER, window.cubeVertexBuffer);
+            gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
+
+            window.cubeIndexBuffer = gl.createBuffer();
+            gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, window.cubeIndexBuffer);
+            gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+            
+            window.cubeIndexCount = indices.length;
+        }
+
+        function onSelect(event) {
+            if (!reticle || !reticle.visible) {
+                log('No se puede colocar cubo: superficie no detectada', 'error');
+                return;
+            }
+
+            const cube = {
+                position: [reticle.position.x, reticle.position.y, reticle.position.z],
+                rotation: 0,
+                color: [Math.random(), Math.random(), Math.random()]
+            };
+            
+            cubes.push(cube);
+            log(`Cubo ${cubes.length} colocado en (${cube.position[0].toFixed(2)}, ${cube.position[1].toFixed(2)}, ${cube.position[2].toFixed(2)})`, 'success');
+            
+            document.getElementById('ar-overlay').textContent = `${cubes.length} cubo(s) colocados. Toca para añadir más`;
+        }
+
+        async function onXRFrame(time, frame) {
             const session = frame.session;
             session.requestAnimationFrame(onXRFrame);
+
+            // Configurar hit test
+            if (!hitTestSourceRequested) {
+                try {
+                    const referenceSpace = await session.requestReferenceSpace('viewer');
+                    hitTestSource = await session.requestHitTestSource({ space: referenceSpace });
+                    hitTestSourceRequested = true;
+                    log('Hit test source configurado', 'success');
+                } catch (e) {
+                    log('Error configurando hit test: ' + e.message, 'error');
+                }
+            }
 
             const pose = frame.getViewerPose(xrRefSpace);
             if (!pose) return;
 
+            // Realizar hit test
+            if (hitTestSource) {
+                const hitTestResults = frame.getHitTestResults(hitTestSource);
+                
+                if (hitTestResults.length > 0) {
+                    const hit = hitTestResults[0];
+                    const hitPose = hit.getPose(xrRefSpace);
+                    
+                    if (!reticle) {
+                        reticle = {
+                            visible: true,
+                            position: { x: 0, y: 0, z: 0 }
+                        };
+                    }
+                    
+                    reticle.visible = true;
+                    reticle.position = {
+                        x: hitPose.transform.position.x,
+                        y: hitPose.transform.position.y,
+                        z: hitPose.transform.position.z
+                    };
+                    
+                    document.getElementById('ar-overlay').textContent = 
+                        '✓ Superficie detectada. Toca para colocar cubos';
+                } else {
+                    if (reticle) reticle.visible = false;
+                    document.getElementById('ar-overlay').textContent = 
+                        'Buscando superficies... Mueve el dispositivo';
+                }
+            }
+
+            // Renderizar
             const layer = session.renderState.baseLayer;
             gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
-
-            // Limpiar
             gl.clearColor(0, 0, 0, 0);
             gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-            gl.enable(gl.DEPTH_TEST);
 
-            // Renderizar para cada vista (ojo)
             for (const view of pose.views) {
                 const viewport = layer.getViewport(view);
                 gl.viewport(viewport.x, viewport.y, viewport.width, viewport.height);
-
-                // Aquí se renderizarían los cubos con WebGL
-                // (Simplificado para el ejemplo)
-                renderCubes(view);
+                
+                renderScene(view);
             }
         }
 
-        function renderCubes(view) {
-            // Simulación de renderizado
-            // En una implementación real, aquí usarías shaders y buffers de WebGL
-            cubes.forEach(cube => {
-                cube.rotation += 0.01;
+        function renderScene(view) {
+            gl.useProgram(window.shaderProgram);
+            
+            gl.bindBuffer(gl.ARRAY_BUFFER, window.cubeVertexBuffer);
+            gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, window.cubeIndexBuffer);
+            
+            gl.enableVertexAttribArray(window.positionAttrib);
+            gl.vertexAttribPointer(window.positionAttrib, 3, gl.FLOAT, false, 0, 0);
+
+            gl.uniformMatrix4fv(window.pMatrixUniform, false, view.projectionMatrix);
+
+            // Renderizar retícula si está visible
+            if (reticle && reticle.visible) {
+                const mvMatrix = new Float32Array(16);
+                mat4_identity(mvMatrix);
+                mat4_translate(mvMatrix, reticle.position.x, reticle.position.y, reticle.position.z);
+                mat4_scale(mvMatrix, 0.05, 0.05, 0.05);
+                mat4_multiply(mvMatrix, view.transform.inverse.matrix, mvMatrix);
+                
+                gl.uniformMatrix4fv(window.mvMatrixUniform, false, mvMatrix);
+                gl.uniform3f(window.colorUniform, 1.0, 1.0, 0.0);
+                gl.drawElements(gl.TRIANGLES, window.cubeIndexCount, gl.UNSIGNED_SHORT, 0);
+            }
+
+            // Renderizar cubos
+            cubes.forEach((cube, index) => {
+                const mvMatrix = new Float32Array(16);
+                mat4_identity(mvMatrix);
+                mat4_translate(mvMatrix, cube.position[0], cube.position[1], cube.position[2]);
+                
+                cube.rotation += 0.02;
+                mat4_rotateY(mvMatrix, cube.rotation);
+                mat4_rotateX(mvMatrix, cube.rotation * 0.5);
+                
+                mat4_multiply(mvMatrix, view.transform.inverse.matrix, mvMatrix);
+                
+                gl.uniformMatrix4fv(window.mvMatrixUniform, false, mvMatrix);
+                gl.uniform3f(window.colorUniform, cube.color[0], cube.color[1], cube.color[2]);
+                gl.drawElements(gl.TRIANGLES, window.cubeIndexCount, gl.UNSIGNED_SHORT, 0);
             });
         }
 
+        // Funciones de matriz simples
+        function mat4_identity(out) {
+            out[0] = 1; out[1] = 0; out[2] = 0; out[3] = 0;
+            out[4] = 0; out[5] = 1; out[6] = 0; out[7] = 0;
+            out[8] = 0; out[9] = 0; out[10] = 1; out[11] = 0;
+            out[12] = 0; out[13] = 0; out[14] = 0; out[15] = 1;
+        }
+
+        function mat4_translate(out, x, y, z) {
+            out[12] += x;
+            out[13] += y;
+            out[14] += z;
+        }
+
+        function mat4_scale(out, x, y, z) {
+            out[0] *= x; out[4] *= x; out[8] *= x; out[12] *= x;
+            out[1] *= y; out[5] *= y; out[9] *= y; out[13] *= y;
+            out[2] *= z; out[6] *= z; out[10] *= z; out[14] *= z;
+        }
+
+        function mat4_rotateY(out, angle) {
+            const c = Math.cos(angle);
+            const s = Math.sin(angle);
+            const a00 = out[0], a01 = out[1], a02 = out[2], a03 = out[3];
+            const a20 = out[8], a21 = out[9], a22 = out[10], a23 = out[11];
+            out[0] = a00 * c + a20 * s;
+            out[1] = a01 * c + a21 * s;
+            out[2] = a02 * c + a22 * s;
+            out[3] = a03 * c + a23 * s;
+            out[8] = a20 * c - a00 * s;
+            out[9] = a21 * c - a01 * s;
+            out[10] = a22 * c - a02 * s;
+            out[11] = a23 * c - a03 * s;
+        }
+
+        function mat4_rotateX(out, angle) {
+            const c = Math.cos(angle);
+            const s = Math.sin(angle);
+            const a10 = out[4], a11 = out[5], a12 = out[6], a13 = out[7];
+            const a20 = out[8], a21 = out[9], a22 = out[10], a23 = out[11];
+            out[4] = a10 * c + a20 * s;
+            out[5] = a11 * c + a21 * s;
+            out[6] = a12 * c + a22 * s;
+            out[7] = a13 * c + a23 * s;
+            out[8] = a20 * c - a10 * s;
+            out[9] = a21 * c - a11 * s;
+            out[10] = a22 * c - a12 * s;
+            out[11] = a23 * c - a13 * s;
+        }
+
+        function mat4_multiply(out, a, b) {
+            const result = new Float32Array(16);
+            for (let i = 0; i < 4; i++) {
+                for (let j = 0; j < 4; j++) {
+                    result[i * 4 + j] = 
+                        a[i * 4 + 0] * b[0 * 4 + j] +
+                        a[i * 4 + 1] * b[1 * 4 + j] +
+                        a[i * 4 + 2] * b[2 * 4 + j] +
+                        a[i * 4 + 3] * b[3 * 4 + j];
+                }
+            }
+            for (let i = 0; i < 16; i++) out[i] = result[i];
+        }
+
         function onSessionEnd() {
+            log('Sesión AR finalizada', 'info');
             xrSession = null;
+            hitTestSource = null;
+            hitTestSourceRequested = false;
+            reticle = null;
+            cubes = [];
+            
             canvas.style.display = 'none';
             document.getElementById('ar-overlay').style.display = 'none';
+            document.getElementById('exit-ar-btn').style.display = 'none';
+            debugPanel.style.display = 'none';
         }
 
         // Iniciar verificación al cargar
